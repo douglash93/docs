@@ -9,6 +9,7 @@ Esta pasta documenta a preparação de um ambiente Windows para desenvolvimento 
 3. [03 — Projeto Ionic inicial](03-projeto-ionic.md)
 4. [04 — Android Studio e ambiente Android](04-android-studio.md)
 5. [05 — APK, ADB e debug em dispositivo](05-apk-debug-android.md)
+5. [05 — Android Build Sync](06-android-build-sync.md)
 
 ## Premissas e rastreabilidade
 
