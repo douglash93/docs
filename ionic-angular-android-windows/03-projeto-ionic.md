@@ -2,7 +2,7 @@
 
 ## Objetivo
 
-Preparar um projeto Ionic com Angular no Ubuntu/WSL e estabelecer uma rotina de execução e desenvolvimento apoiada pelo Docker.
+Preparar um projeto Ionic com Angular no Ubuntu/WSL e estabelecer uma rotina de execução e desenvolvimento apoiada pelo Docker Compose.
 
 ## 1. Confirmar o diretório de trabalho
 
@@ -45,11 +45,13 @@ node -v
 npm -v
 ```
 
-Se o projeto exigir outra versão, consulte o `package.json`, o arquivo de lock e os requisitos das dependências antes de trocar a versão do Node.
+Se o projeto exigir outra versão, consulte o `package.json`, o arquivo de lock e os requisitos das dependências antes de trocar a versão.
+
+> Nesta configuração, o ambiente de desenvolvimento da aplicação é executado no container. Portanto, a versão do Node instalada no Ubuntu não precisa ser usada para iniciar o Ionic dentro do container.
 
 ## 3. Instalar e verificar Ionic CLI
 
-Se a CLI ainda não estiver disponível:
+Se a CLI ainda não estiver disponível no Ubuntu e você também quiser executar comandos Ionic diretamente no host:
 
 ```bash
 npm install -g @ionic/cli
@@ -60,6 +62,8 @@ Valide:
 ```bash
 ionic --version
 ```
+
+A imagem Docker também instala a Ionic CLI globalmente. Assim, não é necessário instalar a CLI no Ubuntu para iniciar a aplicação pelo Compose.
 
 ## 4. Criar ou abrir o projeto
 
@@ -76,82 +80,186 @@ cd ~/projects/ionic/slideshow-app
 ls -la
 ```
 
-Arquivos e diretórios esperados em um projeto Ionic/Angular podem incluir `package.json`, `src/`, `angular.json` e arquivos de configuração do TypeScript. A estrutura exata depende da versão e do template escolhido.
+Arquivos e diretórios esperados em um projeto Ionic/Angular podem incluir `package.json`, `package-lock.json`, `src/`, `angular.json` e arquivos de configuração do TypeScript. A estrutura exata depende da versão e do template escolhido.
+
+O `package-lock.json` é importante para a configuração atual do container, pois o `compose.yaml` utiliza `npm ci` na inicialização quando as dependências Ionic ainda não estão presentes no volume `node_modules`.
 
 ## 5. Instalar dependências e iniciar a aplicação
 
-Dentro da pasta do projeto:
+A configuração atual instala as dependências pelo próprio container, quando necessário. O comando de inicialização está definido no `compose.yaml`; por isso, o fluxo normal não exige executar `npm install` ou `ionic serve` diretamente no Ubuntu.
+
+Na raiz do projeto, onde estão o `Dockerfile` e o `compose.yaml`, inicie o ambiente:
 
 ```bash
-npm install
+docker compose up
 ```
 
-Para executar o servidor de desenvolvimento:
+O serviço publica a porta `8100` do container na porta `8100` do host. Com o servidor iniciado, acesse:
+
+```text
+http://localhost:8100
+```
+
+Para iniciar em segundo plano:
 
 ```bash
-ionic serve
+docker compose up -d
 ```
 
-Se for necessário disponibilizar o servidor além do loopback do container ou da VM, configure o host conforme a topologia de rede utilizada, por exemplo:
+Para acompanhar os logs:
 
 ```bash
-ionic serve --host=0.0.0.0
+docker compose logs -f ionic
 ```
 
-A porta padrão deve ser confirmada na saída do comando. Não presuma que toda configuração de Docker publica automaticamente a porta do servidor.
-
-## 6. Dockerfile e execução em container
-
-O Dockerfile deve ficar na raiz do projeto. Atenção ao nome: a convenção é `Dockerfile`, com D maiúsculo e sem extensão.
-
-Verifique:
+Para interromper e remover os containers e a rede criados pelo Compose:
 
 ```bash
-ls -la
+docker compose down
 ```
 
-Um arquivo chamado `dockerfile` em minúsculas pode funcionar em contextos Linux se for explicitamente indicado, mas não corresponde ao nome convencional usado por ferramentas e documentação. Padronize para `Dockerfile`.
+O volume nomeado `node_modules` não é removido pelo comando `docker compose down` padrão. Isso permite preservar as dependências entre reinicializações do container.
 
-Exemplo de Dockerfile de desenvolvimento (ajuste a versão base conforme os requisitos reais do projeto):
+## 6. Dockerfile
+
+O arquivo `Dockerfile` fica na raiz do projeto. Atenção ao nome: a convenção utilizada é `Dockerfile`, com D maiúsculo e sem extensão.
+
+Conteúdo atual:
 
 ```dockerfile
-FROM node:24
+FROM node:24-bookworm-slim
 
 WORKDIR /workspace
 
-COPY package*.json ./
-RUN npm install
+# Instala o Ionic CLI como root
+RUN npm install -g @ionic/cli
 
-COPY . .
-
+# Expõe a porta do Ionic
 EXPOSE 8100
 
-CMD ["npm", "run", "start", "--", "--host=0.0.0.0"]
+# Executa os próximos processos como usuário node
+USER node
+
+CMD ["ionic", "serve", "--host", "0.0.0.0", "--port", "8100"]
 ```
 
-Este exemplo pressupõe que o `package.json` tenha um script `start` e que o servidor escute na porta 8100. Se o projeto usa outro script ou porta, adapte o comando e o `EXPOSE`.
+### Entendendo as instruções
 
-Exemplo de build:
+- `FROM node:24-bookworm-slim`: utiliza a imagem oficial do Node.js 24 baseada no Debian Bookworm em sua variante slim.
+- `WORKDIR /workspace`: define o diretório de trabalho dentro do container.
+- `RUN npm install -g @ionic/cli`: instala a Ionic CLI globalmente durante a construção da imagem. Essa instrução é executada como root.
+- `EXPOSE 8100`: documenta a porta utilizada pelo servidor Ionic no container.
+- `USER node`: define o usuário `node` para os processos seguintes da imagem.
+- `CMD [...]`: define o comando padrão para iniciar o servidor Ionic, escutando em todas as interfaces na porta 8100.
+
+O `compose.yaml` define um comando próprio para o serviço e, portanto, substitui o `CMD` padrão durante a execução com Docker Compose. O `CMD` continua sendo o comportamento padrão da imagem quando ela é executada sem uma substituição de comando.
+
+## 7. Docker Compose (`compose.yaml`)
+
+O arquivo `compose.yaml` também fica na raiz do projeto, ao lado do `Dockerfile`. Ele descreve como construir e executar o ambiente de desenvolvimento.
+
+Conteúdo atual:
+
+```yaml
+services:
+  ionic:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    container_name: ionic-dev
+
+    user: "1000:1000"
+
+    ports:
+      - "8100:8100"
+
+    volumes:
+      - .:/workspace
+      - node_modules:/workspace/node_modules
+
+    command: >
+      sh -c "
+      if [ ! -d node_modules/@ionic ]; then npm ci; fi &&
+      ionic serve --host 0.0.0.0 --port 8100
+      "
+
+    stdin_open: true
+    tty: true
+
+volumes:
+  node_modules:
+```
+
+### Entendendo a configuração
+
+- `services.ionic`: declara o serviço que executa a aplicação Ionic.
+- `build.context: .`: utiliza o diretório atual como contexto de build.
+- `build.dockerfile: Dockerfile`: informa explicitamente qual Dockerfile deve ser utilizado.
+- `container_name: ionic-dev`: define o nome do container.
+- `user: "1000:1000"`: executa o processo do serviço com UID e GID 1000. Essa configuração prevalece sobre o usuário padrão definido na imagem para esse serviço.
+- `ports`: publica a porta 8100 do container na porta 8100 do host.
+- `.:/workspace`: monta o diretório atual do projeto em `/workspace`, permitindo que as alterações feitas nos arquivos do host sejam refletidas no container.
+- `node_modules:/workspace/node_modules`: monta um volume nomeado separado para as dependências, evitando que o bind mount do projeto substitua a pasta `node_modules` do container.
+- `command`: executa um shell que verifica se `node_modules/@ionic` existe. Se não existir, executa `npm ci`; em seguida, inicia o servidor Ionic na porta 8100 e ouvindo em `0.0.0.0`.
+- `stdin_open` e `tty`: mantêm a entrada padrão aberta e alocam um terminal para o container.
+- `volumes.node_modules`: declara o volume nomeado utilizado para armazenar as dependências.
+
+**Observação sobre `npm ci`:** o comando utiliza o `package-lock.json` para instalar as versões registradas no lockfile e requer que esse arquivo esteja presente e consistente com o `package.json`. A verificação feita pelo Compose é a existência de `node_modules/@ionic`; se essa pasta existir, o `npm ci` não será executado nessa inicialização.
+
+## 8. Comandos úteis para o ciclo de desenvolvimento
+
+Execute os comandos a partir da raiz do projeto, onde está o `compose.yaml`.
+
+Construir ou reconstruir a imagem:
 
 ```bash
-docker build -t slideshow-app .
+docker compose build
 ```
 
-Exemplo de execução com bind mount para desenvolvimento:
+Iniciar o serviço:
 
 ```bash
-docker run --rm -it \
-  -p 8100:8100 \
-  -v "$PWD:/workspace" \
-  -v /workspace/node_modules \
-  slideshow-app
+docker compose up
 ```
 
-O bind mount compartilha o código do Ubuntu com o container. O volume anônimo em `/workspace/node_modules` evita que a pasta `node_modules` do host substitua a instalada no container.
+Iniciar em segundo plano:
 
-> O Dockerfile e o comando acima são uma referência reproduzível, não uma transcrição garantida do arquivo final usado na sessão. Compare com o `package.json` e com os arquivos atuais antes de executar.
+```bash
+docker compose up -d
+```
 
-## 7. Investigar erro de processo `spawn`/`ps`
+Verificar os containers:
+
+```bash
+docker compose ps
+```
+
+Acompanhar os logs:
+
+```bash
+docker compose logs -f ionic
+```
+
+Abrir um shell no container em execução:
+
+```bash
+docker compose exec ionic sh
+```
+
+Parar o ambiente:
+
+```bash
+docker compose down
+```
+
+Se o Dockerfile for alterado, reconstrua a imagem antes de iniciar novamente:
+
+```bash
+docker compose up --build
+```
+
+## 9. Investigar erro de processo `spawn`/`ps`
 
 Durante uma tentativa de execução, o histórico mostrou um erro de processo com argumentos semelhantes a:
 
@@ -173,17 +281,17 @@ ps -o pid --no-headers
 
 Se o comando não existir no container, verifique a distribuição da imagem e instale o pacote que fornece `ps` (normalmente `procps`) no Dockerfile. Se `ps` existir, investigue o erro completo e o processo que o invocou antes de alterar versões.
 
-## 8. Checklist de conclusão
+## 10. Checklist de conclusão
 
 - [ ] Diretório `~/projects/ionic/slideshow-app` confirmado.
-- [ ] `node -v` e `npm -v` executam.
-- [ ] Ionic CLI disponível.
-- [ ] Dependências instaladas.
-- [ ] `ionic serve` inicia a aplicação.
-- [ ] Projeto possui Dockerfile com nome convencional, se a execução em container fizer parte da etapa.
-- [ ] Porta e script de inicialização conferidos no `package.json`.
-- [ ] Problemas de execução registrados com mensagem completa.
+- [ ] `package.json` e `package-lock.json` presentes e consistentes.
+- [ ] Dockerfile presente na raiz do projeto.
+- [ ] `compose.yaml` presente na raiz do projeto.
+- [ ] Imagem construída sem erros.
+- [ ] Serviço `ionic` iniciado pelo Docker Compose.
+- [ ] Aplicação acessível em `http://localhost:8100`.
+- [ ] Logs do container sem erros de inicialização.
 
 ## Próxima etapa
 
-Com o projeto Ionic funcional, prossiga para [04 — Android Studio e ambiente Android](04-android-studio.md).
+Com o projeto Ionic funcional no Docker, prossiga para [04 — Android Studio e ambiente Android](04-android-studio.md).
